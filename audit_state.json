@@ -1,5 +1,6 @@
 {
- "state.json|GOLD|1796259600": "OK",
+ "state.json|GOLD|1796259600": "MISMATCH",
  "state_index_v2.json|NIFTY 50|1796271300": "OK",
+ "state_index_v2.json|SENSEX|1796272200": "OK",
  "state_index_v2.json|NASDAQ 100|1796137200": "OK"
 }
