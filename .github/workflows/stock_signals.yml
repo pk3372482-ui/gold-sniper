@@ -1,11 +1,10 @@
-# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (v3, 10-Dec-2026)
-# v3 = v2 + settings FILE KE ANDAR hardcode (GitHub Variables ki zaroorat NAHI).
-#     ACCOUNT_BALANCE = 7291  |  RISK_PERCENT = 1.0%
-#     MAX_RISK_PCT    = 2.0%  (1 share ka risk isse zyada -> SKIP)
-#     MAX_POSITIONS   = 3     (ek din me max 3 signal, ranking RSI se)
-#   Baad me Variables set kar bhi do to wo inhe override kar denge. Abhi
-#   kuch set karne ki zaroorat nahi -- bas ye file paste karo aur chal jayega.
-#
+# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (v4, 10-Dec-2026)
+# v4 = v3 + QUALITY TAG. Signal rokne ka tareeka NAHI badla -- sirf label badha.
+#   Quality 2/2 ke components (6-sample / 2609-trade test nahi, stock ka apna test):
+#     * 1R (SL distance) <= 6% of price  -- backtest: PF 1.43 vs 1.24, DD -16.6 vs -48
+#     * market breadth >= 80%            -- backtest: PF 1.62, recent regime PF 1.32
+#   v3 ka affordability guard (1 share risk > 2% of account = SKIP) waise hi hai.
+#   Account Rs 7,291 file me hardcoded hai.
 # NIS strategy ka daily version. Har NSE close ke baad ek baar scan.
 #
 # BACKTEST (5 saal, 48 stocks, agle din ke open par entry, 0.10% cost):
@@ -56,6 +55,7 @@ jobs:
           RP  = float(os.environ.get('RISK_PERCENT') or 1.0)        # 1% risk per trade
           MAX_RISK_PCT = float(os.environ.get('MAX_RISK_PCT') or 2.0)   # 1 share ka risk isse zyada = skip
           MAX_POS      = int(os.environ.get('MAX_POSITIONS') or 3)      # ek din me max itne signal
+          MAX_R_PCT    = float(os.environ.get('MAX_R_PCT') or 6.0)      # quality: 1R <= 6% of price
           DRY = os.environ.get('DRY_RUN') == '1'
           STATE = 'state_stocks.json'
           LAG_MIN = 90          # NSE close (15:30 IST) ke baad itna waqt = bar final
@@ -136,6 +136,7 @@ jobs:
           sigs = []
           errors = 0
           newest = 0
+          br_up, br_tot = 0, 0          # breadth: kitne stock apne EMA200 ke upar
 
           for s in SYMS:
               try:
@@ -158,6 +159,9 @@ jobs:
               b = B[i]
               if None in (fE[i], sE[i], tE[i], A[i], RSI[i]) or A[i] <= 0:
                   continue
+              br_tot += 1
+              if C[i] > tE[i]:
+                  br_up += 1
               # BAR-BAND GUARD (yahi galti gold me hui thi):
               # .NS daily bar ka timestamp = 09:15 IST = 03:45 UTC. NSE close 15:30 IST
               # = us se 6h15m baad. Uske upar LAG_MIN ka buffer -- tab hi bar FINAL hai.
@@ -178,17 +182,23 @@ jobs:
               risk = A[i] * SL_ATR
               entry = C[i]
               sigs.append(dict(sym=s.replace('.NS', ''), entry=entry, sl=entry - risk, tp=entry + risk * RR,
-                               risk=risk, rsi=RSI[i], atr=A[i], chg=(C[i] - C[i - 1]) / C[i - 1] * 100, key=key))
+                               risk=risk, rsi=RSI[i], atr=A[i], chg=(C[i] - C[i - 1]) / C[i - 1] * 100, key=key,
+                               rpct=risk / entry * 100))
 
+          BR = (br_up / br_tot * 100) if br_tot else 0.0
           print('scanned {} stocks, {} signals, {} errors'.format(len(SYMS), len(sigs), errors))
+          print('breadth: {:.0f}% ({}/{}) apne EMA200 ke upar'.format(BR, br_up, br_tot))
 
           if sigs:
               target = BAL * RP / 100          # per trade risk budget
               cap_risk = BAL * MAX_RISK_PCT / 100
               ok, skip = [], []
               for x in sigs:
+                  # QUALITY (signal rokta nahi): 1R<=6% aur market breadth>=80%
+                  x['q_r'] = 1 if x['rpct'] <= MAX_R_PCT else 0
+                  x['q_b'] = 1 if BR >= 80 else 0
                   if x['risk'] > cap_risk:
-                      x['why'] = '1 share ka risk Rs {:,.0f} > cap Rs {:,.0f}'.format(x['risk'], cap_risk)
+                      x['why'] = 'afford nahi -- 1 share risk Rs {:,.0f} > cap Rs {:,.0f}'.format(x['risk'], cap_risk)
                       skip.append(x)
                   else:
                       ok.append(x)
@@ -200,7 +210,10 @@ jobs:
                   x['why'] = 'top {} me nahi aaya (limit)'.format(MAX_POS)
               if taken:
                   lines = ['\U0001f4c8 <b>STOCK BUY SIGNALS</b> \U0001f4c8',
-                           '<i>NIFTY-50 daily - bar ' + datetime.fromtimestamp(newest, IST).strftime('%d-%b-%Y') + '</i>', '']
+                           '<i>NIFTY-50 daily - bar ' + datetime.fromtimestamp(newest, IST).strftime('%d-%b-%Y') + '</i>',
+                           'Market breadth: <b>{:.0f}%</b> ({} / {} apne EMA200 ke upar) {}'.format(
+                               BR, br_up, br_tot, 'STRONG' if BR >= 80 else ('theek' if BR >= 60 else 'KAM - signal weak')),
+                           '']
                   tot_cap, tot_risk = 0.0, 0.0
                   for s2 in taken:
                       qty = max(1, int(target / s2['risk']))
@@ -211,8 +224,11 @@ jobs:
                           s2['entry'], s2['chg'], s2['rsi']))
                       lines.append('   SL <code>{:,.2f}</code> - TP <code>{:,.2f}</code> - 1R {:.1f}%'.format(
                           s2['sl'], s2['tp'], s2['risk'] / s2['entry'] * 100))
+                      st_q = s2['q_r'] + s2['q_b']
                       lines.append('   {} qty = Rs {:,.0f} | risk Rs {:,.0f} ({:.1f}% of account)'.format(
                           qty, amt, real_risk, real_risk / BAL * 100))
+                      lines.append('   {} <b>Quality {}/2</b> · 1R {:.1f}% (cap {:.0f}%) · breadth {:.0f}%'.format(
+                          '⭐' * st_q + '☆' * (2 - st_q), st_q, s2['rpct'], MAX_R_PCT, BR))
                       lines.append('')
                   lines.append('<b>Total: Rs {:,.0f} capital | Rs {:,.0f} risk ({:.1f}%)</b>'.format(
                       tot_cap, tot_risk, tot_risk / BAL * 100))
