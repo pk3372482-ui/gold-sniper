@@ -179,7 +179,16 @@ jobs:
           # NIFTY / SENSEX  : 15m, session 09:15-15:30 IST, last entry bar 14:15
           # NASDAQ          : 1H,  ~23 ghante chalta hai, koi session gate nahi
           #
-          # SL 3xATR, RR 1:2, no ADX filter  <-- 15m par yahi best nikla (24 configs)
+          # SL 3xATR, RR 1:2, ADX filter NAHI -- signal rokna nahi hai.
+          # v2.9 QUALITY TAG: har signal ke saath stars (0-3). Bot ka signal
+          #   badla NAHI -- sirf batata hai ki setup kitna strong hai.
+          #   Stars = ADX<25 (+1) + bar body >0.5xATR (+1) + EMA200 se <=0.5% (+1)
+          #   6 sample / 2609 trade ka test (yahi production logic):
+          #     ***  n=149  PF 1.48  DD -5.96R   <- inhi ko lena chahiye
+          #     **.  n=795  PF 1.19  DD -16.40R
+          #     *..  n=1106 PF 1.13  DD -20.02R
+          #     ...  n=559  PF 0.89  DD -32.38R   <- GHAATA. skip karo.
+          #   Option ka signal, strike, premium, SL/TP -- sab waisa hi rahega.
           # tstop = bars (tstop * bar_min minutes)
           # eod   = 15:00 bar label -> 15:15 par force exit. Koi overnight carry nahi.
           #         v9: ghadi ka backstop -- 15:15 IST hote hi band, bar missing ho to bhi.
@@ -709,6 +718,11 @@ jobs:
                   if not side:
                       continue
 
+                  # ---- v2.9 QUALITY TAG (sirf label, signal nahi rokta) ----
+                  _qb = (abs(bar['c'] - bar['o']) / a) if a > 0 else 0.0
+                  _qd = (abs(bar['c'] - te) / te * 100) if te else 99.0
+                  q = (1 if ad < 25 else 0) + (1 if _qb > 0.5 else 0) + (1 if _qd <= 0.5 else 0)
+
                   # ---- 2a) entry gate: bar gate se pehle band hua ho ----
                   end = bar_end(M, bar['t'])
                   if M['gate'] is not None and ist_min(end) > M['gate']:
@@ -817,6 +831,16 @@ jobs:
                   if M['sess']:
                       left = (close_ts_of_day(now, M['sess']) - now) / 60
                       m.append('⏳ Close tak bacha: <b>{}</b>'.format(hm(left)))
+                  m.append('{} <b>Quality {}/3</b> · ADX {:.1f} · body {:.2f}×ATR · EMA200 se {:.2f}%'
+                           .format('⭐' * q + '☆' * (3 - q), q, ad, _qb, _qd))
+                  if q == 3:
+                      m.append('<i>3/3 setup -- backtest PF 1.48, maxDD -6.0R (sabse behtar bucket).</i>')
+                  elif q == 2:
+                      m.append('<i>2/3 setup -- backtest PF 1.19, maxDD -16.4R.</i>')
+                  elif q == 1:
+                      m.append('<i>1/3 setup -- backtest PF 1.13, maxDD -20.0R. Chhota size.</i>')
+                  else:
+                      m.append('⚠️ <i>0/3 setup -- backtest PF 0.89 (GHAATA, 559 trade). Skip karna behtar.</i>')
                   m += ['📊 RSI {:.1f} · EMA{} {:,.2f} · EMA{} {:,.2f} · ADX {:.1f}'
                         .format(r, M['ef'], fe, M['es'], se, ad),
                         '🕐 {} UTC'.format(datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m-%d %H:%M')),
