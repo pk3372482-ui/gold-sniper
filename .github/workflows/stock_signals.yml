@@ -1,4 +1,13 @@
-# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (10-Dec-2026)
+# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (v2, 10-Dec-2026)
+# v2 FIX: v1 me qty = max(1, ...) tha -- agar 1 share ka risk target se bada
+#   ho to bhi 1 share bhej deta tha. APOLLOHOSP par "risk Rs 50" likha tha
+#   jabki asli risk Rs 564 tha (11x galat). Ab:
+#     - 1 share ka risk > MAX_RISK_PCT (default 2% of account) -> SKIP list
+#     - ek din me max MAX_POSITIONS (default 3) signal, ranking RSI se
+#       (backtest top3: RSI +106.54R vs %change +87.15R vs tight-pullback +90.68R)
+#     - message me ASLI risk + % of account dikhta hai
+#   Variables: ACCOUNT_BALANCE, RISK_PERCENT, MAX_RISK_PCT, MAX_POSITIONS
+#
 # NIS strategy ka daily version. Har NSE close ke baad ek baar scan.
 #
 # BACKTEST (5 saal, 48 stocks, agle din ke open par entry, 0.10% cost):
@@ -47,6 +56,8 @@ jobs:
           CH  = os.environ.get('TG_CHAT', '')
           BAL = float(os.environ.get('ACCOUNT_BALANCE') or 100000)
           RP  = float(os.environ.get('RISK_PERCENT') or 1.0)
+          MAX_RISK_PCT = float(os.environ.get('MAX_RISK_PCT') or 2.0)   # 1 share ka risk isse zyada = skip
+          MAX_POS      = int(os.environ.get('MAX_POSITIONS') or 3)      # ek din me max itne signal
           DRY = os.environ.get('DRY_RUN') == '1'
           STATE = 'state_stocks.json'
           LAG_MIN = 90          # NSE close (15:30 IST) ke baad itna waqt = bar final
@@ -174,26 +185,57 @@ jobs:
           print('scanned {} stocks, {} signals, {} errors'.format(len(SYMS), len(sigs), errors))
 
           if sigs:
-              target = BAL * RP / 100
-              sigs.sort(key=lambda x: -x['chg'])
-              lines = ['\U0001f4c8 <b>STOCK BUY SIGNALS</b> \U0001f4c8',
-                       '<i>NIFTY-50 daily · NIS strategy · bar ' +
-                       datetime.fromtimestamp(newest, IST).strftime('%d-%b-%Y') + '</i>', '']
-              for s in sigs:
-                  qty = max(1, int(target / s['risk']))
-                  amt = qty * s['entry']
-                  lines.append('<b>' + s['sym'] + '</b>  <code>{:,.2f}</code>  ({:+.2f}%)  RSI {:.1f}'.format(
-                      s['entry'], s['chg'], s['rsi']))
-                  lines.append('   SL <code>{:,.2f}</code> · TP <code>{:,.2f}</code> · 1R = {:,.2f} ({:.1f}%)'.format(
-                      s['sl'], s['tp'], s['risk'], s['risk'] / s['entry'] * 100))
-                  lines.append('   {} qty ≈ ₹{:,.0f}  (risk ₹{:,.0f})'.format(qty, amt, target))
-                  lines.append('')
-              lines.append('<i>Entry = agle din ke open par lena. Ye paper signal hai.</i>')
-              if len(sigs) > 6:
-                  lines.append('<i>{} signal = market broad rally. Top 3-5 chuno, sab nahi.</i>'.format(len(sigs)))
-              if send('\n'.join(lines)):
-                  for s in sigs:
-                      seen[s['key']] = 1
+              target = BAL * RP / 100          # per trade risk budget
+              cap_risk = BAL * MAX_RISK_PCT / 100
+              ok, skip = [], []
+              for x in sigs:
+                  if x['risk'] > cap_risk:
+                      x['why'] = '1 share ka risk Rs {:,.0f} > cap Rs {:,.0f}'.format(x['risk'], cap_risk)
+                      skip.append(x)
+                  else:
+                      ok.append(x)
+              # ranking: pichhle test me RSI sabse behtar nikla (+106.54R top3 vs +87.15R %chg)
+              ok.sort(key=lambda x: -x['rsi'])
+              skip.sort(key=lambda x: -x['rsi'])
+              taken, rest = ok[:MAX_POS], ok[MAX_POS:]
+              for x in rest:
+                  x['why'] = 'top {} me nahi aaya (limit)'.format(MAX_POS)
+              if taken:
+                  lines = ['\U0001f4c8 <b>STOCK BUY SIGNALS</b> \U0001f4c8',
+                           '<i>NIFTY-50 daily - bar ' + datetime.fromtimestamp(newest, IST).strftime('%d-%b-%Y') + '</i>', '']
+                  tot_cap, tot_risk = 0.0, 0.0
+                  for s2 in taken:
+                      qty = max(1, int(target / s2['risk']))
+                      real_risk = qty * s2['risk']
+                      amt = qty * s2['entry']
+                      tot_cap += amt; tot_risk += real_risk
+                      lines.append('<b>' + s2['sym'] + '</b>  <code>{:,.2f}</code>  ({:+.2f}%)  RSI {:.1f}'.format(
+                          s2['entry'], s2['chg'], s2['rsi']))
+                      lines.append('   SL <code>{:,.2f}</code> - TP <code>{:,.2f}</code> - 1R {:.1f}%'.format(
+                          s2['sl'], s2['tp'], s2['risk'] / s2['entry'] * 100))
+                      lines.append('   {} qty = Rs {:,.0f} | risk Rs {:,.0f} ({:.1f}% of account)'.format(
+                          qty, amt, real_risk, real_risk / BAL * 100))
+                      lines.append('')
+                  lines.append('<b>Total: Rs {:,.0f} capital | Rs {:,.0f} risk ({:.1f}%)</b>'.format(
+                      tot_cap, tot_risk, tot_risk / BAL * 100))
+                  lines.append('<i>Entry = agle din ke open par. Paper signal.</i>')
+                  if skip or rest:
+                      lines.append('')
+                      lines.append('<b>SKIP kiye gaye (afford/limit):</b>')
+                      for x in (skip + rest)[:8]:
+                          lines.append('  ' + x['sym'] + ' - ' + x['why'])
+                  if send('\n'.join(lines)):
+                      for s2 in sigs:
+                          seen[s2['key']] = 1
+              else:
+                  msg = ['\U0001f7e1 <b>STOCK SIGNALS - koi affordable nahi</b>', '',
+                         'Aaj {} signal the, par account Rs {:,.0f} ke hisaab se ek bhi 1 share'.format(len(sigs), BAL),
+                         'par risk cap Rs {:,.0f} ke andar nahi aata.'.format(cap_risk), '']
+                  for x in skip[:6]:
+                      msg.append('  ' + x['sym'] + ' - risk Rs {:,.0f}'.format(x['risk']))
+                  if send('\n'.join(msg)):
+                      for s2 in sigs:
+                          seen[s2['key']] = 1
           else:
               print('no new signal today')
 
