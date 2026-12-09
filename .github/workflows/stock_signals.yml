@@ -1,0 +1,226 @@
+# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (10-Dec-2026)
+# NIS strategy ka daily version. Har NSE close ke baad ek baar scan.
+#
+# BACKTEST (5 saal, 48 stocks, agle din ke open par entry, 0.10% cost):
+#   SL 3.0xATR, RR 2.0, time-stop 20 din, RSI cap 70
+#   -> 1321 trade | 50.7% WR | +119.73R | PF 1.25 | maxDD -15.13R
+#   Saal-wise: 2022 -0.8 | 2023 +100.9 | 2024 +30.4 | 2025 +13.8 | 2026 -24.6
+#   WARNING: kamaai ka 84% sirf 2023 ka hai. 2026 negative. PAPER ONLY.
+#
+# Ye bot sirf ALERT deta hai. Koi order nahi, koi paisa nahi.
+# Github par file: .github/workflows/stock_signals.yml
+name: Stock Buy Signals
+
+on:
+  schedule:
+    - cron: '30 11 * * 1-5'      # 17:00 IST (NSE close 15:30 + 90 min buffer)
+    - cron: '30 13 * * 1-5'      # 19:00 IST (backup, agar pehla run fail hua)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-signals
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan chalayein
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          ACCOUNT_BALANCE: ${{ vars.ACCOUNT_BALANCE }}
+          RISK_PERCENT: ${{ vars.RISK_PERCENT }}
+        run: |
+          cat > /tmp/stocks.py <<'ENDOFPY'
+          import json, os, time, urllib.request, urllib.parse
+          from datetime import datetime, timezone, timedelta
+
+          IST = timezone(timedelta(hours=5, minutes=30))
+          TG  = os.environ.get('TG_TOKEN', '')
+          CH  = os.environ.get('TG_CHAT', '')
+          BAL = float(os.environ.get('ACCOUNT_BALANCE') or 100000)
+          RP  = float(os.environ.get('RISK_PERCENT') or 1.0)
+          DRY = os.environ.get('DRY_RUN') == '1'
+          STATE = 'state_stocks.json'
+          LAG_MIN = 90          # NSE close (15:30 IST) ke baad itna waqt = bar final
+
+          SYMS = ['RELIANCE.NS','TCS.NS','HDFCBANK.NS','INFY.NS','ICICIBANK.NS','HINDUNILVR.NS',
+           'ITC.NS','SBIN.NS','BHARTIARTL.NS','KOTAKBANK.NS','LT.NS','AXISBANK.NS','ASIANPAINT.NS',
+           'MARUTI.NS','HCLTECH.NS','SUNPHARMA.NS','TITAN.NS','BAJFINANCE.NS','WIPRO.NS','ULTRACEMCO.NS',
+           'NESTLEIND.NS','ONGC.NS','NTPC.NS','POWERGRID.NS','TATASTEEL.NS','JSWSTEEL.NS','ADANIENT.NS',
+           'ADANIPORTS.NS','COALINDIA.NS','GRASIM.NS','HINDALCO.NS','TECHM.NS','CIPLA.NS','DRREDDY.NS',
+           'DIVISLAB.NS','EICHERMOT.NS','HEROMOTOCO.NS','BAJAJ-AUTO.NS','BRITANNIA.NS','BPCL.NS',
+           'SHREECEM.NS','INDUSINDBK.NS','APOLLOHOSP.NS','BAJAJFINSV.NS','SBILIFE.NS','HDFCLIFE.NS',
+           'TATACONSUM.NS','SHRIRAMFIN.NS']
+
+          SL_ATR, RR, RSI_CAP = 3.0, 2.0, 70.0
+
+
+          def get(url):
+              r = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+              return json.loads(urllib.request.urlopen(r, timeout=25).read())
+
+
+          def bars(sym):
+              d = get('https://query1.finance.yahoo.com/v8/finance/chart/' + sym + '?interval=1d&range=2y')
+              res = d['chart']['result'][0]
+              q = res['indicators']['quote'][0]
+              out = []
+              for i, t in enumerate(res['timestamp']):
+                  o, h, l, c = q['open'][i], q['high'][i], q['low'][i], q['close'][i]
+                  if None not in (o, h, l, c) and c > 0:
+                      out.append(dict(t=t, o=o, h=h, l=l, c=c))
+              return out
+
+
+          def ema(v, n):
+              r = [None] * len(v)
+              if len(v) < n: return r
+              k, p = 2 / (n + 1), sum(v[:n]) / n
+              r[n - 1] = p
+              for i in range(n, len(v)):
+                  p = v[i] * k + p * (1 - k); r[i] = p
+              return r
+
+
+          def rma(v, n):
+              r = [None] * len(v)
+              if len(v) < n: return r
+              p = sum(v[:n]) / n; r[n - 1] = p
+              for i in range(n, len(v)):
+                  p = (p * (n - 1) + v[i]) / n; r[i] = p
+              return r
+
+
+          def send(txt):
+              print(txt)
+              if DRY: return True
+              if not (TG and CH):
+                  print('TG credentials missing'); return False
+              data = urllib.parse.urlencode({'chat_id': CH, 'text': txt, 'parse_mode': 'HTML',
+                                             'disable_web_page_preview': 'true'}).encode()
+              for a in range(1, 4):
+                  try:
+                      with urllib.request.urlopen('https://api.telegram.org/bot' + TG + '/sendMessage',
+                                                  data=data, timeout=20) as r:
+                          if json.loads(r.read()).get('ok'): return True
+                  except Exception as e:
+                      print('tg fail', str(e).replace(TG, 'X'))
+                      time.sleep(5)
+              return False
+
+
+          state = {'seen': {}, 'last': None}
+          if os.path.exists(STATE):
+              try: state = json.load(open(STATE))
+              except Exception: pass
+          seen = state.get('seen', {})
+
+          now = time.time()
+          sigs = []
+          errors = 0
+          newest = 0
+
+          for s in SYMS:
+              try:
+                  B = bars(s)
+              except Exception:
+                  errors += 1
+                  continue
+              if len(B) < 210:
+                  errors += 1
+                  continue
+              C = [b['c'] for b in B]; H = [b['h'] for b in B]; L = [b['l'] for b in B]; O = [b['o'] for b in B]
+              tr = [H[0] - L[0]] + [max(H[i] - L[i], abs(H[i] - C[i - 1]), abs(L[i] - C[i - 1])) for i in range(1, len(C))]
+              A = rma(tr, 14)
+              gl = [0.0] + [max(C[i] - C[i - 1], 0) for i in range(1, len(C))]
+              ls = [0.0] + [max(C[i - 1] - C[i], 0) for i in range(1, len(C))]
+              u, dn = rma(gl, 14), rma(ls, 14)
+              RSI = [None if (u[i] is None or dn[i] is None) else (100.0 if dn[i] == 0 else 100 - 100 / (1 + u[i] / dn[i])) for i in range(len(C))]
+              fE, sE, tE = ema(C, 9), ema(C, 50), ema(C, 200)
+              i = len(B) - 1
+              b = B[i]
+              if None in (fE[i], sE[i], tE[i], A[i], RSI[i]) or A[i] <= 0:
+                  continue
+              # BAR-BAND GUARD (yahi galti gold me hui thi):
+              # .NS daily bar ka timestamp = 09:15 IST = 03:45 UTC. NSE close 15:30 IST
+              # = us se 6h15m baad. Uske upar LAG_MIN ka buffer -- tab hi bar FINAL hai.
+              NSE_CLOSE_AFTER = 6 * 3600 + 15 * 60          # 6h15m
+              if now < b['t'] + NSE_CLOSE_AFTER + LAG_MIN * 60:
+                  continue                                   # bar abhi final nahi
+              if now - b['t'] > 5 * 86400:
+                  continue                                   # bahut purana bar (holiday/long gap)
+              newest = max(newest, b['t'])
+              lo3 = min(L[i - 2:i + 1])
+              ok = (C[i] > tE[i] and fE[i] > sE[i] and lo3 <= fE[i] * 1.001 and C[i] > fE[i]
+                    and C[i] > O[i] and 50 < RSI[i] < RSI_CAP)
+              if not ok:
+                  continue
+              key = s + '|' + str(b['t'])
+              if key in seen:
+                  continue
+              risk = A[i] * SL_ATR
+              entry = C[i]
+              sigs.append(dict(sym=s.replace('.NS', ''), entry=entry, sl=entry - risk, tp=entry + risk * RR,
+                               risk=risk, rsi=RSI[i], atr=A[i], chg=(C[i] - C[i - 1]) / C[i - 1] * 100, key=key))
+
+          print('scanned {} stocks, {} signals, {} errors'.format(len(SYMS), len(sigs), errors))
+
+          if sigs:
+              target = BAL * RP / 100
+              sigs.sort(key=lambda x: -x['chg'])
+              lines = ['\U0001f4c8 <b>STOCK BUY SIGNALS</b> \U0001f4c8',
+                       '<i>NIFTY-50 daily · NIS strategy · bar ' +
+                       datetime.fromtimestamp(newest, IST).strftime('%d-%b-%Y') + '</i>', '']
+              for s in sigs:
+                  qty = max(1, int(target / s['risk']))
+                  amt = qty * s['entry']
+                  lines.append('<b>' + s['sym'] + '</b>  <code>{:,.2f}</code>  ({:+.2f}%)  RSI {:.1f}'.format(
+                      s['entry'], s['chg'], s['rsi']))
+                  lines.append('   SL <code>{:,.2f}</code> · TP <code>{:,.2f}</code> · 1R = {:,.2f} ({:.1f}%)'.format(
+                      s['sl'], s['tp'], s['risk'], s['risk'] / s['entry'] * 100))
+                  lines.append('   {} qty ≈ ₹{:,.0f}  (risk ₹{:,.0f})'.format(qty, amt, target))
+                  lines.append('')
+              lines.append('<i>Entry = agle din ke open par lena. Ye paper signal hai.</i>')
+              if len(sigs) > 6:
+                  lines.append('<i>{} signal = market broad rally. Top 3-5 chuno, sab nahi.</i>'.format(len(sigs)))
+              if send('\n'.join(lines)):
+                  for s in sigs:
+                      seen[s['key']] = 1
+          else:
+              print('no new signal today')
+
+          # purani keys clean (60 din se purani)
+          seen = {k: v for k, v in seen.items() if abs(int(k.split('|')[1]) - now) < 60 * 86400}
+          state = {'seen': seen, 'last': newest}
+          json.dump(state, open(STATE, 'w'), indent=1)
+          ENDOFPY
+          python3 /tmp/stocks.py
+
+      - name: State save
+        if: always()
+        run: |
+          if [ ! -f state_stocks.json ]; then echo "state nahi bana"; exit 0; fi
+          git config user.name "stockbot"
+          git config user.email "stockbot@users.noreply.github.com"
+          git add state_stocks.json
+          if git diff --staged --quiet; then echo "koi naya signal nahi"; exit 0; fi
+          git commit -m "stock signals state"
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase --autostash; then
+              if git push; then echo "push OK"; exit 0; fi
+            else
+              git rebase --abort || true
+              git pull --no-rebase --no-edit || true
+              if git push; then echo "push OK (merge)"; exit 0; fi
+            fi
+            echo "push fail ($attempt/5)"; sleep $((attempt * 5))
+          done
+          exit 0
