@@ -1,12 +1,10 @@
-# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (v2, 10-Dec-2026)
-# v2 FIX: v1 me qty = max(1, ...) tha -- agar 1 share ka risk target se bada
-#   ho to bhi 1 share bhej deta tha. APOLLOHOSP par "risk Rs 50" likha tha
-#   jabki asli risk Rs 564 tha (11x galat). Ab:
-#     - 1 share ka risk > MAX_RISK_PCT (default 2% of account) -> SKIP list
-#     - ek din me max MAX_POSITIONS (default 3) signal, ranking RSI se
-#       (backtest top3: RSI +106.54R vs %change +87.15R vs tight-pullback +90.68R)
-#     - message me ASLI risk + % of account dikhta hai
-#   Variables: ACCOUNT_BALANCE, RISK_PERCENT, MAX_RISK_PCT, MAX_POSITIONS
+# STOCK BUY SIGNALS -- NIFTY-50, DAILY CANDLE  (v3, 10-Dec-2026)
+# v3 = v2 + settings FILE KE ANDAR hardcode (GitHub Variables ki zaroorat NAHI).
+#     ACCOUNT_BALANCE = 7291  |  RISK_PERCENT = 1.0%
+#     MAX_RISK_PCT    = 2.0%  (1 share ka risk isse zyada -> SKIP)
+#     MAX_POSITIONS   = 3     (ek din me max 3 signal, ranking RSI se)
+#   Baad me Variables set kar bhi do to wo inhe override kar denge. Abhi
+#   kuch set karne ki zaroorat nahi -- bas ye file paste karo aur chal jayega.
 #
 # NIS strategy ka daily version. Har NSE close ke baad ek baar scan.
 #
@@ -54,8 +52,8 @@ jobs:
           IST = timezone(timedelta(hours=5, minutes=30))
           TG  = os.environ.get('TG_TOKEN', '')
           CH  = os.environ.get('TG_CHAT', '')
-          BAL = float(os.environ.get('ACCOUNT_BALANCE') or 100000)
-          RP  = float(os.environ.get('RISK_PERCENT') or 1.0)
+          BAL = float(os.environ.get('ACCOUNT_BALANCE') or 7291)     # <- tumhara account
+          RP  = float(os.environ.get('RISK_PERCENT') or 1.0)        # 1% risk per trade
           MAX_RISK_PCT = float(os.environ.get('MAX_RISK_PCT') or 2.0)   # 1 share ka risk isse zyada = skip
           MAX_POS      = int(os.environ.get('MAX_POSITIONS') or 3)      # ek din me max itne signal
           DRY = os.environ.get('DRY_RUN') == '1'
