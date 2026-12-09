@@ -152,6 +152,37 @@ jobs:
           RSI = [None if (u[i] is None or dn[i] is None) else (100.0 if dn[i] == 0 else 100 - 100 / (1 + u[i] / dn[i]))
                  for i in range(len(C))]
 
+          # ---- v3.1 ADX (Wilder) -- sirf QUALITY TAG ke liye, signal rokta nahi ----
+          _up = [0.0] + [H[i] - H[i - 1] for i in range(1, len(C))]
+          _dw = [0.0] + [L[i - 1] - L[i] for i in range(1, len(C))]
+          _pm = [(_up[i] if (_up[i] > _dw[i] and _up[i] > 0) else 0.0) for i in range(len(C))]
+          _nm = [(_dw[i] if (_dw[i] > _up[i] and _dw[i] > 0) else 0.0) for i in range(len(C))]
+          _pd, _nd = rma(_pm, 14), rma(_nm, 14)
+          _dx = [None] * len(C)
+          for _i in range(len(C)):
+              if A[_i] and A[_i] > 0 and _pd[_i] is not None and _nd[_i] is not None:
+                  _p = 100 * _pd[_i] / A[_i]
+                  _n = 100 * _nd[_i] / A[_i]
+                  _dx[_i] = 100 * abs(_p - _n) / (_p + _n) if (_p + _n) > 0 else 0.0
+          ADX = [None] * len(C)
+          _acc = 0.0
+          _cnt = 0
+          _prev = None
+          for _i in range(len(C)):
+              if _dx[_i] is None:
+                  continue
+              _cnt += 1
+              if _cnt < 14:
+                  _acc += _dx[_i]
+                  continue
+              if _cnt == 14:
+                  _acc += _dx[_i]
+                  _prev = _acc / 14
+                  ADX[_i] = _prev
+                  continue
+              _prev = (_prev * 13 + _dx[_i]) / 14
+              ADX[_i] = _prev
+
           st = {'last': None, 'trade': None}
           if os.path.exists(STATE):
               try:
@@ -187,6 +218,7 @@ jobs:
               bar, fe, se, te, a, r = B[i], fE[i], sE[i], tE[i], A[i], RSI[i]
               if None in (fe, se, te, a, r) or a <= 0:
                   continue
+              ad = ADX[i] if ADX[i] is not None else 99.0
 
               t = st.get('trade')
               if t and bar['t'] > t['bar']:
@@ -223,6 +255,11 @@ jobs:
               if not side:
                   continue
 
+              # ---- v3.1 QUALITY TAG (sirf label, signal rokta nahi) ----
+              _qb = abs(bar['c'] - bar['o']) / a if a > 0 else 0.0
+              _qd = abs(bar['c'] - te) / te * 100 if te else 99.0
+              q = (1 if ad < 25 else 0) + (1 if _qb > 0.5 else 0) + (1 if _qd <= 0.5 else 0)
+
               risk = a * SLATR
               sl = bar['c'] - side * risk
               tp = bar['c'] + side * risk * RR
@@ -255,7 +292,12 @@ jobs:
                            .format(RP, BAL, tgt, act))
               m += ['📐 <b>DIST</b>   SL {:,.2f} · TP {:,.2f}'.format(risk, risk * RR),
                     '─' * 24,
-                    'RSI {:.1f} · EMA9 {:,.2f} · EMA200 {:,.2f}'.format(r, fe, se),
+                    '{} <b>Quality {}/3</b>'.format('⭐' * q + '☆' * (3 - q), q),
+                    'RSI {:.1f} · ADX {:.1f} · body {:.2f}×ATR · EMA200 se {:.2f}%'.format(r, ad, _qb, _qd),
+                    ('<i>3/3 -- backtest PF 1.48 bucket. Sabse behtar.</i>' if q == 3
+                     else '<i>2/3 -- PF 1.19 bucket.</i>' if q == 2
+                     else '<i>1/3 -- PF 1.13 bucket. Chhota size.</i>' if q == 1
+                     else '⚠️ <i>0/3 -- PF 0.89 bucket (ghaata). Skip karna behtar.</i>'),
                     '🕐 {} UTC'.format(datetime.fromtimestamp(bar['t'], timezone.utc).strftime('%Y-%m-%d %H:%M')),
                     '',
                     '<i>Levels futures par. Broker par DIST use karein.</i>',
