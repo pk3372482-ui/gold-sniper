@@ -1,16 +1,16 @@
 {
  "NASDAQ 100": {
-  "last": 1797991200,
+  "last": 1797994800,
   "trade": null,
   "tf": "60m"
  },
  "NIFTY 50": {
-  "last": 1797997500,
+  "last": 1797998400,
   "trade": null,
   "tf": "15m"
  },
  "SENSEX": {
-  "last": 1797932700,
+  "last": 1797997500,
   "trade": null,
   "tf": "15m"
  },
