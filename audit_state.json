@@ -1,3 +1,4 @@
 {
- "state.json|GOLD|1797994800": "OK"
+ "state.json|GOLD|1797994800": "MISMATCH",
+ "state_index_v2.json|NIFTY 50|1798000200": "OK"
 }
